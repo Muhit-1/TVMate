@@ -6,6 +6,19 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,6 +38,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -41,6 +56,9 @@ fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
 
 fun Modifier.clickableEnabled(enabled: Boolean, onClick: () -> Unit): Modifier = clickable(enabled = enabled, onClick = onClick)
 
+/** Stops taps on an overlay's empty space from reaching the screen underneath. */
+private fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {}
+
 @Composable
 fun PhoneApp(vm: PhoneViewModel = viewModel()) {
     val tab by vm.tab.collectAsState()
@@ -53,6 +71,10 @@ fun PhoneApp(vm: PhoneViewModel = viewModel()) {
     val paired by vm.link.paired.collectAsState()
     val atvPair by vm.atvPairUi.collectAsState()
 
+    val folder by vm.tvFolder.collectAsState()
+
+    // Declared first so the overlays below take Back before the folder does.
+    BackHandler(enabled = tab == Tab.TV && folder != null) { vm.openFolder(null) }
     BackHandler(enabled = atvPair != AtvPairUi.Idle) { vm.cancelAtvPairing() }
     BackHandler(enabled = pairTarget != null) { vm.pairingTarget.value = null }
     BackHandler(enabled = pairTarget == null && showFind && paired != null) { vm.showFindTv.value = false }
@@ -60,8 +82,14 @@ fun PhoneApp(vm: PhoneViewModel = viewModel()) {
 
     Box(Modifier.fillMaxSize().background(TvMateColors.Chassis).statusBarsPadding().navigationBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
-                when (tab) {
+            AnimatedContent(
+                targetState = tab, modifier = Modifier.weight(1f), label = "tab",
+                transitionSpec = {
+                    val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (slideInHorizontally(tween(220)) { direction * it / 5 } + fadeIn(tween(220))) togetherWith fadeOut(tween(90))
+                },
+            ) { shownTab ->
+                when (shownTab) {
                     Tab.Remote -> RemoteScreen(vm)
                     Tab.TV -> LiveTvScreen(vm)
                     Tab.Radio -> RadioScreen(vm)
@@ -72,18 +100,29 @@ fun PhoneApp(vm: PhoneViewModel = viewModel()) {
             MiniPlayer(vm)
             NavBar(tab) { vm.tab.value = it }
         }
-        if (nowOpen) NowPlayingScreen(vm)
+        AnimatedVisibility(
+            nowOpen,
+            enter = slideInVertically(tween(260)) { it } + fadeIn(),
+            exit = slideOutVertically(tween(220)) { it } + fadeOut(),
+        ) { Box(Modifier.blockTouches()) { NowPlayingScreen(vm) } }
         if (showFind) FindTvScreen(vm)
         pairTarget?.let { PairScreen(vm, it) }
         if (atvPair != AtvPairUi.Idle) AtvPairScreen(vm, atvPair)
         options?.let { OptionsSheet(vm, it) }
         picker?.let { PickerSheet(it) { vm.picker.value = null } }
+        // Keeps the last message while it fades out.
+        var shownToast by remember { mutableStateOf("") }
         toast?.let { msg ->
-            LaunchedEffect(msg) { delay(3_000); if (vm.toast.value == msg) vm.toast.value = null }
+            LaunchedEffect(msg) { shownToast = msg; delay(3_000); if (vm.toast.value == msg) vm.toast.value = null }
+        }
+        AnimatedVisibility(
+            toast != null,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 142.dp, start = 24.dp, end = 24.dp),
+            enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut(),
+        ) {
             Text(
-                msg, style = MaterialTheme.typography.labelLarge, color = Color.White,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 130.dp, start = 24.dp, end = 24.dp)
-                    .background(TvMateColors.Ink, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                shownToast, style = MaterialTheme.typography.labelLarge, color = Color.White,
+                modifier = Modifier.background(TvMateColors.Ink, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
     }
@@ -94,16 +133,26 @@ fun PhoneApp(vm: PhoneViewModel = viewModel()) {
 @Composable
 private fun NavBar(selected: Tab, onSelect: (Tab) -> Unit) {
     val items = listOf(Tab.Remote to (Ic.Gamepad to "Remote"), Tab.TV to (Ic.TvMinimal to "TV"), Tab.Radio to (Ic.Radio to "Radio"), Tab.Saved to (Ic.Star to "Saved"), Tab.Settings to (Ic.Settings to "Settings"))
-    Row(Modifier.fillMaxWidth().background(TvMateColors.Panel).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        items.forEach { (tab, pair) ->
-            val on = tab == selected
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) TvMateColors.Face else Color.Transparent)
-                    .clickable { onSelect(tab) }.padding(vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                LIcon(pair.first, Modifier.size(21.dp), if (on) TvMateColors.Orange else TvMateColors.Mute)
-                Text(pair.second, style = MaterialTheme.typography.labelSmall, color = if (on) TvMateColors.Ink else TvMateColors.Mute)
+    // The highlight slides from the old tab to the new one.
+    val position by animateFloatAsState(selected.ordinal.toFloat(), spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), label = "nav")
+    Box(Modifier.fillMaxWidth().background(TvMateColors.Panel).padding(horizontal = 8.dp, vertical = 6.dp).height(56.dp)) {
+        Box(
+            Modifier.fillMaxWidth(1f / items.size).fillMaxHeight()
+                .graphicsLayer { translationX = position * size.width }
+                .padding(horizontal = 2.dp).background(TvMateColors.Face, RoundedCornerShape(18.dp)),
+        )
+        Row(Modifier.fillMaxSize()) {
+            items.forEach { (tab, pair) ->
+                val on = tab == selected
+                val lift by animateFloatAsState(if (on) 1.18f else 1f, spring(dampingRatio = 0.5f), label = "navIcon")
+                val tint by animateColorAsState(if (on) TvMateColors.Orange else TvMateColors.Mute, label = "navTint")
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).clickable { onSelect(tab) },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    LIcon(pair.first, Modifier.size(21.dp).graphicsLayer { scaleX = lift; scaleY = lift }, tint)
+                    Text(pair.second, style = MaterialTheme.typography.labelSmall, color = if (on) TvMateColors.Ink else TvMateColors.Mute)
+                }
             }
         }
     }
@@ -147,7 +196,7 @@ fun FindTvScreen(vm: PhoneViewModel) {
         } else vm.link.startDiscovery()
     }
 
-    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).blockTouches().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (paired != null) RoundIcon(Ic.ArrowLeft, { vm.showFindTv.value = false }, description = "Back")
             Column(Modifier.weight(1f)) {
@@ -184,11 +233,12 @@ fun PairScreen(vm: PhoneViewModel, tv: FoundTv) {
     var code by remember { mutableStateOf("") }
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { fr.requestFocus() }
-    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).blockTouches().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             RoundIcon(Ic.ArrowLeft, { vm.pairingTarget.value = null }, description = "Back")
             Led(tv.name)
         }
+        SectionLabel("Step 1 of 2")
         Text("ENTER THE CODE", style = MaterialTheme.typography.headlineLarge)
         Text("Type the 6 characters shown on your TV. You only do this once; TVMate remembers this TV.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Ink2)
         Spacer(Modifier.height(4.dp))
@@ -251,15 +301,38 @@ private fun SheetOption(icon: Int, title: String, selected: Boolean = false, cap
 @Composable
 private fun PickerSheet(picker: Picker, onDismiss: () -> Unit) {
     var q by remember { mutableStateOf("") }
-    val shown = remember(q, picker) { picker.items.filter { q.isBlank() || it.second.contains(q, ignoreCase = true) } }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = TvMateColors.Chassis) {
+    var chosen by remember(picker) { mutableStateOf(picker.selected) }
+    // What was ticked on opening goes first, then the likely choices. Fixed while open so rows don't jump.
+    val sorted = remember(picker) {
+        picker.items.sortedBy { (code, _) ->
+            if (code in picker.selected) -1 else picker.pinned.indexOf(code).let { if (it < 0) picker.pinned.size else it }
+        }
+    }
+    val shown = remember(q, sorted) { sorted.filter { q.isBlank() || it.second.contains(q, ignoreCase = true) } }
+    fun close() {
+        if (picker.multi && chosen != picker.selected) picker.onPick(chosen)
+        onDismiss()
+    }
+    fun pickOne(value: Set<String>) { picker.onPick(value); onDismiss() }
+    ModalBottomSheet(onDismissRequest = ::close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = TvMateColors.Chassis) {
         Column(Modifier.padding(horizontal = 18.dp).fillMaxHeight(0.8f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(picker.title.uppercase(), style = MaterialTheme.typography.headlineMedium)
             SearchField(q, { q = it }, "Search ${picker.title.lowercase()}")
             if (picker.items.isEmpty()) Text("Loading…", style = MaterialTheme.typography.bodyMedium, color = TvMateColors.Mute)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { SheetOption(Ic.Globe, "Any", selected = picker.selected.isEmpty()) { picker.onPick("") } }
-                items(shown, key = { it.first }) { (code, label) -> SheetOption(Ic.Globe, label, selected = code == picker.selected) { picker.onPick(code) } }
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    SheetOption(Ic.Globe, if (picker.multi) "Any (clear all)" else "Any", selected = chosen.isEmpty()) {
+                        if (picker.multi) chosen = emptySet() else pickOne(emptySet())
+                    }
+                }
+                items(shown, key = { it.first }) { (code, label) ->
+                    SheetOption(Ic.Globe, label, selected = code in chosen) {
+                        if (picker.multi) chosen = if (code in chosen) chosen - code else chosen + code else pickOne(setOf(code))
+                    }
+                }
+            }
+            if (picker.multi) {
+                BigButton(if (chosen.isEmpty()) "Done" else "Done (${chosen.size} chosen)", ::close, Modifier.padding(bottom = 16.dp), icon = Ic.Check, style = ButtonStyle.Orange)
             }
         }
     }
@@ -271,30 +344,31 @@ fun AtvPairScreen(vm: PhoneViewModel, ui: AtvPairUi) {
     val paired by vm.link.paired.collectAsState()
     val fr = remember { FocusRequester() }
     LaunchedEffect(ui) { if (ui == AtvPairUi.WaitingForCode) fr.requestFocus() }
-    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().background(TvMateColors.Chassis).blockTouches().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             RoundIcon(Ic.ArrowLeft, { vm.cancelAtvPairing() }, description = "Back")
             Led(paired?.name ?: "TV")
         }
-        Text("FULL REMOTE", style = MaterialTheme.typography.headlineLarge)
+        SectionLabel("Step 2 of 2")
+        Text("POWER & HOME BUTTONS", style = MaterialTheme.typography.headlineLarge)
         when (ui) {
             AtvPairUi.Starting -> {
                 Text("Connecting to your TV…", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Ink2)
                 Led("A code will appear on the TV screen")
             }
             AtvPairUi.WaitingForCode, AtvPairUi.Verifying -> {
-                Text("Your TV is showing a 6-character code. Type it here. Digits 0–9 and letters A–F.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Ink2)
+                Text("Your TV now shows a second code, from the TV itself. Type it once to switch the TV on and off and control any app. Digits 0–9 and letters A–F.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Ink2)
                 Spacer(Modifier.height(4.dp))
                 CodeInput(code, { code = it }, 6, Modifier.focusRequester(fr), onDone = { if (code.length == 6) vm.submitAtvCode(code) })
                 HelpCard("This uses Google’s own remote service on your TV, so it works with any app. TVMate never sees your TV’s password.", icon = Ic.Lock)
                 if (ui == AtvPairUi.Verifying) Led("Checking the code…", modifier = Modifier.align(Alignment.CenterHorizontally))
             }
-            is AtvPairUi.Error -> Alert("Couldn’t pair the full remote", ui.message)
+            is AtvPairUi.Error -> Alert("Couldn’t set up the system buttons", ui.message)
             AtvPairUi.Idle -> {}
         }
         Spacer(Modifier.weight(1f))
         if (ui is AtvPairUi.Error) BigButton("Try again", { code = ""; vm.startAtvPairing() }, icon = Ic.Refresh, style = ButtonStyle.Orange)
         else if (ui == AtvPairUi.WaitingForCode || ui == AtvPairUi.Verifying) BigButton("Pair", { vm.submitAtvCode(code) }, icon = Ic.Check, style = ButtonStyle.Orange, enabled = code.length == 6 && ui != AtvPairUi.Verifying)
-        BigButton("Cancel", { vm.cancelAtvPairing() }, style = ButtonStyle.Outline, modifier = Modifier.padding(bottom = 12.dp))
+        BigButton("Skip for now", { vm.cancelAtvPairing() }, style = ButtonStyle.Outline, modifier = Modifier.padding(bottom = 12.dp))
     }
 }

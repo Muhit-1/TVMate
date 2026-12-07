@@ -38,6 +38,10 @@ object AtvKey {
     const val VOLUME_MUTE = 164
     const val CHANNEL_UP = 166
     const val CHANNEL_DOWN = 167
+    const val TV_INPUT = 178
+    const val MENU = 82
+    const val MEDIA_NEXT = 87
+    const val MEDIA_PREVIOUS = 88
 }
 
 data class AtvVolume(val level: Int, val max: Int, val muted: Boolean)
@@ -85,6 +89,12 @@ class AtvRemote(private val identity: AtvIdentity, private val scope: CoroutineS
         if (state.value != AtvState.Ready) return false
         // key_inject { key_code, direction = SHORT }
         return outbox.trySend(PbWriter().message(10) { int(1, code); int(2, DIRECTION_SHORT) }.toFrame()).isSuccess
+    }
+
+    /** Asks the TV to open a link, which brings the app that handles it to the front. */
+    fun openLink(url: String): Boolean {
+        if (state.value != AtvState.Ready) return false
+        return outbox.trySend(PbWriter().message(90) { string(1, url) }.toFrame()).isSuccess
     }
 
     private suspend fun runSession(host: String) {

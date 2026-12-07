@@ -78,4 +78,6 @@ data class TvState(
     val volumePercent: Int = 0,
     val muted: Boolean = false,
     val message: String? = null,
+    /** false when the TV app is running in the background */
+    val onScreen: Boolean = true,
 )

@@ -5,47 +5,31 @@ import androidx.room.Database
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CatalogDao {
-    @Query(
-        """
-        SELECT * FROM channels
-        WHERE streamCount > 0
-          AND id NOT IN (SELECT channelId FROM hidden_channels)
-          AND (:showNsfw = 1 OR isNsfw = 0)
-          AND (:showGeo = 1 OR geoBlocked = 0)
-          AND (:showNot247 = 1 OR not247 = 0)
-          AND (:query = '' OR name LIKE '%' || :query || '%')
-          AND (:country = '' OR country = :country)
-          AND (:category = '' OR (',' || categories || ',') LIKE '%,' || :category || ',%')
-          AND (:language = '' OR (',' || languages || ',') LIKE '%,' || :language || ',%')
-        ORDER BY CASE WHEN name GLOB '[A-Za-z0-9]*' THEN 0 ELSE 1 END, name COLLATE NOCASE
-        LIMIT :limit
-        """,
-    )
-    fun channels(
-        query: String,
-        country: String,
-        category: String,
-        language: String,
-        showGeo: Boolean,
-        showNot247: Boolean,
-        showNsfw: Boolean,
-        limit: Int,
-    ): Flow<List<ChannelEntity>>
+    /** See [ChannelSql]. */
+    @RawQuery(observedEntities = [ChannelEntity::class, HiddenChannelEntity::class])
+    fun channels(query: SupportSQLiteQuery): Flow<List<ChannelEntity>>
+
+    @RawQuery(observedEntities = [ChannelEntity::class, HiddenChannelEntity::class])
+    fun count(query: SupportSQLiteQuery): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM channels") fun channelCount(): Flow<Int>
     @Query("SELECT COUNT(*) FROM channels") suspend fun channelCountNow(): Int
     @Query("SELECT * FROM channels WHERE id = :id") suspend fun channel(id: String): ChannelEntity?
     @Query("SELECT * FROM streams WHERE channelId = :channelId ORDER BY rank") suspend fun streams(channelId: String): List<StreamEntity>
 
-    @Query("SELECT * FROM countries ORDER BY name") fun countries(): Flow<List<CountryEntity>>
+    @Query("SELECT * FROM countries WHERE code IN (SELECT country FROM channels) ORDER BY name") fun countries(): Flow<List<CountryEntity>>
     @Query("SELECT * FROM categories ORDER BY name") fun categories(): Flow<List<CategoryEntity>>
     @Query("SELECT * FROM languages ORDER BY name") fun languages(): Flow<List<LanguageEntity>>
+
+    @Query("SELECT DISTINCT languages FROM channels") fun channelLanguageLists(): Flow<List<String>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertChannels(items: List<ChannelEntity>)
     @Insert suspend fun insertStreams(items: List<StreamEntity>)

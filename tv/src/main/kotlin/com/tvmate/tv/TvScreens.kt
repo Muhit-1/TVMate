@@ -1,11 +1,16 @@
 package com.tvmate.tv
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -16,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,18 +50,28 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
+import com.tvmate.shared.data.ChannelFilters
+import com.tvmate.shared.data.ChannelFolder
+import com.tvmate.shared.data.ChannelFolders
 import com.tvmate.shared.data.ChannelQuery
+import com.tvmate.shared.data.ChannelSelection
 import com.tvmate.shared.data.MediaRef
 import com.tvmate.shared.data.net.StationDto
 import com.tvmate.shared.link.TvStatus
 import com.tvmate.shared.ui.BigButton
 import com.tvmate.shared.ui.ButtonStyle
 import com.tvmate.shared.ui.ChannelLogo
+import com.tvmate.shared.ui.Chip
 import com.tvmate.shared.ui.Equalizer
+import com.tvmate.shared.ui.FolderCard
+import com.tvmate.shared.ui.filterLabel
+import com.tvmate.shared.ui.folderIcon
 import com.tvmate.shared.ui.Ic
 import com.tvmate.shared.ui.LIcon
 import com.tvmate.shared.ui.MediaRow
@@ -63,9 +81,13 @@ import com.tvmate.shared.ui.Tag
 import com.tvmate.shared.ui.Toggle
 import com.tvmate.shared.ui.TvMateColors
 import com.tvmate.shared.ui.TvMateFonts
+import com.tvmate.shared.ui.bounce
 import com.tvmate.shared.ui.focusRing
 import com.tvmate.shared.ui.raised
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
@@ -73,11 +95,14 @@ fun TvRoot(host: TvHost) {
     val screen by host.screen.collectAsState()
     val paired by host.pairedPhones.collectAsState()
     val skipped by host.pairingSkipped.collectAsState()
+    val picking by host.picking.collectAsState()
+    val confirming by host.confirming.collectAsState()
     Box(Modifier.fillMaxSize().background(TvMateColors.Chassis)) {
         when {
             screen == TvScreen.Player -> PlayerScreen(host)
             paired == 0 && !skipped -> PairingScreen(host)
-            paired >= 0 -> HomeScreen(host)
+            // Replaces Home rather than covering it, so D-pad focus can't wander behind the list.
+            paired >= 0 -> confirming?.let { ConfirmScreen(host, it) } ?: picking?.let { FilterScreen(host, it) } ?: HomeScreen(host)
         }
     }
 }
@@ -122,19 +147,19 @@ private fun CodeBoxes(code: String, big: Boolean = true) {
 
 // ---------------------------------------------------------------- home
 
-private enum class HomeTab(val label: String, val icon: Int) {
+enum class HomeTab(val label: String, val icon: Int) {
     TV("Live TV", Ic.TvMinimal), RADIO("Radio", Ic.Radio), SAVED("Saved", Ic.Star), SETTINGS("Settings", Ic.Settings)
 }
 
 @Composable
 fun HomeScreen(host: TvHost) {
-    var tab by remember { mutableStateOf(HomeTab.TV) }
+    val tab by host.homeTab.collectAsState()
     val now by host.nowPlaying.collectAsState()
     Row(Modifier.fillMaxSize()) {
         Column(Modifier.width(240.dp).fillMaxHeight().background(TvMateColors.Ink).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("TVMATE", style = MaterialTheme.typography.headlineLarge.copy(fontSize = 34.sp), color = Color.White)
             Spacer(Modifier.height(16.dp))
-            HomeTab.entries.forEach { t -> RailItem(t.label, t.icon, selected = t == tab) { tab = t } }
+            HomeTab.entries.forEach { t -> RailItem(t.label, t.icon, selected = t == tab) { host.homeTab.value = t } }
             Spacer(Modifier.weight(1f))
             val n = now
             if (n != null) {
@@ -160,9 +185,11 @@ fun HomeScreen(host: TvHost) {
 @Composable
 private fun RailItem(label: String, icon: Int, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
+    val source = remember { MutableInteractionSource() }
+    val background by animateColorAsState(if (selected) TvMateColors.Orange else Color.Transparent, label = "rail")
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(if (selected) TvMateColors.Orange else Color.Transparent).focusRing(shape)
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().bounce(source, focusScale = 1.05f).clip(shape).background(background).focusRing(shape)
+            .clickable(source, LocalIndication.current, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -182,24 +209,201 @@ private fun PaneTitle(title: String, caption: String? = null) {
 
 @Composable
 private fun TvList(host: TvHost) {
-    val filters by host.graph.settings.filters.collectAsState(initial = com.tvmate.shared.data.ChannelFilters())
-    val channels by remember(filters) { host.graph.catalog.channels(ChannelQuery(filters = filters, limit = 400)) }.collectAsState(initial = emptyList())
-    val total by host.graph.catalog.channelCount().collectAsState(initial = 0)
-    Column {
-        PaneTitle("Live TV", "$total channels")
-        if (channels.isEmpty()) Text(if (total == 0) "Loading the channel list… this takes a minute the first time." else "No channels match your filters.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Mute)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(channels, key = { it.id }) { c ->
-                MediaRow(
-                    title = c.name, logoUrl = c.logoUrl, subtitle = c.country,
-                    tags = {
-                        if (c.geoBlocked) Tag("Geo-blocked", TvMateColors.Fault, Ic.Ban)
-                        if (c.not247) Tag("Not 24/7", TvMateColors.Amber, Ic.Clock)
-                    },
-                    trailing = { PlayDot() },
-                    onClick = { host.playChannel(c) },
-                )
+    val folder by host.folder.collectAsState()
+    val showAll by host.showAllChannels.collectAsState()
+    val total by remember { host.graph.catalog.channelCount() }.collectAsState(initial = 0)
+    val open = folder
+    BackHandler(enabled = open != null) { host.folder.value = null }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PaneTitle(open?.name ?: "Live TV", open?.caption ?: "$total channels")
+        if (total == 0) Text("Loading the channel list… this takes a minute the first time.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Mute)
+        if (open != null) {
+            Chip("Back to folders", icon = Ic.ArrowLeft) { host.folder.value = null }
+            ChannelList(host, open)
+        } else {
+            val sectionFocus = rememberInitialFocus(Unit)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Folders", icon = Ic.Apps, selected = !showAll) { host.showAllChannels.value = false }
+                Chip("All channels", if (showAll) Modifier.focusRequester(sectionFocus) else Modifier, icon = Ic.TvMinimal, selected = showAll) { host.showAllChannels.value = true }
             }
+            if (showAll) {
+                FilterChips(host)
+                ChannelList(host, null)
+            } else {
+                FolderGrid(host, sectionFocus)
+            }
+        }
+    }
+}
+
+/** Puts D-pad focus on the element holding the returned requester, once it is on screen. */
+@Composable
+private fun rememberInitialFocus(key: Any?): FocusRequester {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(key) {
+        withFrameNanos { }
+        runCatching { requester.requestFocus() }
+    }
+    return requester
+}
+
+@Composable
+private fun FolderGrid(host: TvHost, firstFocus: FocusRequester) {
+    val filters by host.graph.settings.filters.collectAsState(initial = ChannelFilters())
+    val counts by remember(filters) {
+        combine(ChannelFolders.all.map { f -> host.graph.catalog.count(ChannelQuery(folder = f, filters = filters)).map { f.id to it } }) { it.toMap() }
+    }.collectAsState(initial = emptyMap())
+    LazyVerticalGrid(
+        GridCells.Fixed(3),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(10.dp),
+    ) {
+        items(ChannelFolders.all.size, key = { ChannelFolders.all[it].id }) { i ->
+            val f = ChannelFolders.all[i]
+            FolderCard(f.name, f.caption, counts[f.id], folderIcon(f.id), if (i == 0) Modifier.focusRequester(firstFocus) else Modifier) {
+                host.folder.value = f
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChips(host: TvHost) {
+    val scope = rememberCoroutineScope()
+    val selection by host.graph.settings.selection.collectAsState(initial = ChannelSelection())
+    val countries by remember { host.graph.catalog.countries() }.collectAsState(initial = emptyList())
+    val categories by remember { host.graph.catalog.categories() }.collectAsState(initial = emptyList())
+    val languages by remember { host.graph.catalog.languages() }.collectAsState(initial = emptyList())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Chip(filterLabel(selection.languages, "Language", "languages") { c -> languages.firstOrNull { it.code == c }?.name }, icon = Ic.Languages, selected = selection.languages.isNotEmpty()) { host.picking.value = TvFilter.Language }
+        Chip(filterLabel(selection.countries, "Country", "countries") { c -> countries.firstOrNull { it.code == c }?.name }, icon = Ic.Globe, selected = selection.countries.isNotEmpty()) { host.picking.value = TvFilter.Country }
+        Chip(filterLabel(selection.categories, "Category", "categories") { c -> categories.firstOrNull { it.id == c }?.name }, icon = Ic.Filter, selected = selection.categories.isNotEmpty()) { host.picking.value = TvFilter.Category }
+        if (!selection.isEmpty) Chip("Clear", icon = Ic.Close) { scope.launch { host.graph.settings.clearSelection() } }
+    }
+}
+
+@Composable
+private fun ConfirmScreen(host: TvHost, question: TvConfirm) {
+    val scope = rememberCoroutineScope()
+    BackHandler { host.confirming.value = null }
+    // Focus starts on the safe answer.
+    val cancelFocus = rememberInitialFocus(question)
+    Column(
+        Modifier.fillMaxSize().padding(48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+    ) {
+        LIcon(Ic.Alert, Modifier.size(52.dp), TvMateColors.Fault)
+        Text(question.title, style = MaterialTheme.typography.headlineLarge.copy(fontSize = 40.sp))
+        Text(question.body, Modifier.width(560.dp), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 26.sp), color = TvMateColors.Ink2, textAlign = TextAlign.Center)
+        BigButton("Keep it off", { host.confirming.value = null }, Modifier.width(360.dp).focusRequester(cancelFocus), style = ButtonStyle.Ink)
+        BigButton(question.yes, {
+            scope.launch {
+                when (question) {
+                    TvConfirm.Adult -> host.graph.settings.setShowNsfw(true)
+                    TvConfirm.Geo -> host.graph.settings.setShowGeoBlocked(true)
+                }
+                host.confirming.value = null
+            }
+        }, Modifier.width(360.dp), style = ButtonStyle.Outline)
+    }
+}
+
+/** Full-screen tick list for one filter. Each tick applies at once; Back or Done returns. */
+@Composable
+private fun FilterScreen(host: TvHost, filter: TvFilter) {
+    val scope = rememberCoroutineScope()
+    val selection by remember { host.graph.settings.selection }.collectAsState(initial = null)
+    val items by remember(filter) {
+        when (filter) {
+            TvFilter.Language -> host.graph.catalog.languages().map { list -> list.map { it.code to it.name } }
+            TvFilter.Country -> host.graph.catalog.countries().map { list -> list.map { it.code to it.name } }
+            TvFilter.Category -> host.graph.catalog.categories().map { list -> list.map { it.id to it.name } }
+        }
+    }.collectAsState(initial = emptyList())
+    BackHandler { host.picking.value = null }
+
+    val current = selection ?: return
+    val chosen = when (filter) {
+        TvFilter.Language -> current.languages
+        TvFilter.Country -> current.countries
+        TvFilter.Category -> current.categories
+    }
+    fun save(value: Set<String>) {
+        scope.launch {
+            when (filter) {
+                TvFilter.Language -> host.graph.settings.setLanguages(value)
+                TvFilter.Country -> host.graph.settings.setCountries(value)
+                TvFilter.Category -> host.graph.settings.setCategories(value)
+            }
+        }
+    }
+    val pinned = when (filter) {
+        TvFilter.Language -> ChannelFolders.pinnedLanguages
+        TvFilter.Country -> ChannelFolders.pinnedCountries
+        TvFilter.Category -> emptyList()
+    }
+    // Ordered once, when the list opens, so rows don't move while being ticked.
+    val atOpen = remember(filter) { chosen }
+    val sorted = remember(items) {
+        items.sortedBy { (code, _) -> if (code in atOpen) -1 else pinned.indexOf(code).let { if (it < 0) pinned.size else it } }
+    }
+    val doneFocus = rememberInitialFocus(filter)
+
+    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PaneTitle(filter.title, if (chosen.isEmpty()) "Any" else "${chosen.size} chosen")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Done", Modifier.focusRequester(doneFocus), icon = Ic.Check, selected = true) { host.picking.value = null }
+            Chip("Clear all", icon = Ic.Close) { save(emptySet()) }
+        }
+        LazyVerticalGrid(
+            GridCells.Fixed(4),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(4.dp),
+        ) {
+            items(sorted.size, key = { sorted[it].first }) { i ->
+                val (code, name) = sorted[i]
+                val on = code in chosen
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.fillMaxWidth().raised(shape, if (on) TvMateColors.Ink else TvMateColors.Panel).focusRing(shape).clip(shape)
+                        .clickable { save(if (on) chosen - code else chosen + code) }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = if (on) Color.White else TvMateColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (on) LIcon(Ic.Check, Modifier.size(18.dp), TvMateColors.Orange)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelList(host: TvHost, folder: ChannelFolder?) {
+    val filters by remember { host.graph.settings.filters }.collectAsState(initial = ChannelFilters())
+    val selection by remember { host.graph.settings.selection }.collectAsState(initial = null)
+    val channels by remember(folder, filters, selection) {
+        val sel = selection
+        if (sel == null) flowOf(null)
+        else host.graph.catalog.channels(ChannelQuery(selection = sel, folder = folder, filters = filters))
+    }.collectAsState(initial = null)
+    val list = channels ?: return
+    // Opening a folder moves focus to its first channel; in "All channels" it stays on the chips.
+    val firstFocus = if (folder != null && list.isNotEmpty()) rememberInitialFocus(folder.id) else null
+    if (list.isEmpty()) Text("No channels match your filters.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Mute)
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+        items(list.size, key = { list[it].id }) { i ->
+            val c = list[i]
+            MediaRow(
+                title = c.name, logoUrl = c.logoUrl, subtitle = c.country,
+                modifier = if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
+                tags = {
+                    if (c.geoBlocked) Tag("Geo-blocked", TvMateColors.Fault, Ic.Ban)
+                    if (c.not247) Tag("Not 24/7", TvMateColors.Amber, Ic.Clock)
+                },
+                trailing = { PlayDot() },
+                onClick = { host.playChannel(c) },
+            )
         }
     }
 }
@@ -214,7 +418,7 @@ private fun RadioList(host: TvHost) {
     Column {
         PaneTitle("Radio", "most listened")
         error?.let { Text(it, color = TvMateColors.Fault, style = MaterialTheme.typography.bodyLarge) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
             items(stations, key = { it.stationuuid }) { s ->
                 MediaRow(
                     title = s.name.trim(), logoUrl = s.favicon.ifBlank { null },
@@ -234,7 +438,7 @@ private fun SavedList(host: TvHost) {
     Column {
         PaneTitle("Saved")
         if (favorites.isEmpty()) Text("Favorites you add on your phone appear here.", style = MaterialTheme.typography.bodyLarge, color = TvMateColors.Mute)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
             items(favorites, key = { it.key }) { f ->
                 MediaRow(
                     title = f.name, logoUrl = f.logoUrl, subtitle = if (f.kind == "tv") "TV" else "Radio",
@@ -253,7 +457,7 @@ private fun SettingsPane(host: TvHost) {
     val scope = rememberCoroutineScope()
     val code by host.pairingCode.collectAsState()
     val paired by host.pairedPhones.collectAsState()
-    val filters by host.graph.settings.filters.collectAsState(initial = com.tvmate.shared.data.ChannelFilters())
+    val filters by host.graph.settings.filters.collectAsState(initial = ChannelFilters())
     LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { PaneTitle("Settings") }
         item {
@@ -267,9 +471,9 @@ private fun SettingsPane(host: TvHost) {
         item {
             Column(Modifier.fillMaxWidth().raised().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 SectionLabel("Channel list")
-                ToggleRow("Show geo-blocked channels", "May not play in your country", filters.showGeoBlocked) { scope.launch { host.graph.settings.setShowGeoBlocked(it) } }
+                ToggleRow("Show geo-blocked channels", "May not play in your country", filters.showGeoBlocked) { if (it) host.confirming.value = TvConfirm.Geo else scope.launch { host.graph.settings.setShowGeoBlocked(false) } }
                 ToggleRow("Show not 24/7 channels", "Channels that go off-air", filters.showNot247) { scope.launch { host.graph.settings.setShowNot247(it) } }
-                ToggleRow("Show adult channels", "Off by default", filters.showNsfw) { scope.launch { host.graph.settings.setShowNsfw(it) } }
+                ToggleRow("Show adult channels", "Off by default", filters.showNsfw) { if (it) host.confirming.value = TvConfirm.Adult else scope.launch { host.graph.settings.setShowNsfw(false) } }
             }
         }
         item {

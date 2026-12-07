@@ -1,7 +1,11 @@
 package com.tvmate.shared.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -10,9 +14,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -44,16 +53,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.composables.icons.lucide.R as L
 
 /** Lucide icon ids (drawables shipped by com.composables:icons-lucide-android). */
@@ -102,6 +114,15 @@ object Ic {
     val Alert = L.drawable.lucide_ic_triangle_alert
     val History = L.drawable.lucide_ic_history
     val Shield = L.drawable.lucide_ic_shield
+    val Input = L.drawable.lucide_ic_log_in
+    val Menu = L.drawable.lucide_ic_menu
+    val Apps = L.drawable.lucide_ic_layout_grid
+    val Trash = L.drawable.lucide_ic_trash_2
+    val Trophy = L.drawable.lucide_ic_trophy
+    val Film = L.drawable.lucide_ic_film
+    val Series = L.drawable.lucide_ic_clapperboard
+    val Entertainment = L.drawable.lucide_ic_popcorn
+    val Kids = L.drawable.lucide_ic_baby
 }
 
 @Composable
@@ -125,6 +146,21 @@ fun Modifier.focusRing(shape: Shape = RoundedCornerShape(16.dp)): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this.onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(BorderStroke(3.dp, TvMateColors.Orange), shape) else Modifier)
+}
+
+/**
+ * Motion for anything tappable: shrinks a little while pressed (phone) and grows while it has D-pad focus
+ * (TV). The value is read while drawing, so it costs no recomposition.
+ */
+@Composable
+fun Modifier.bounce(interaction: InteractionSource, focusScale: Float = 1.07f, pressScale: Float = 0.93f): Modifier {
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val scale = animateFloatAsState(
+        when { pressed -> pressScale; focused -> focusScale; else -> 1f },
+        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow), label = "bounce",
+    )
+    return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
 // ---------- text helpers ----------
@@ -167,9 +203,10 @@ fun RoundIcon(
     enabled: Boolean = true,
     description: String? = null,
 ) {
+    val source = remember { MutableInteractionSource() }
     Box(
-        modifier.size(size).raised(CircleShape, container).focusRing(CircleShape).clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+        modifier.size(size).bounce(source, pressScale = 0.88f).raised(CircleShape, container).focusRing(CircleShape).clip(CircleShape)
+            .clickable(source, LocalIndication.current, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         LIcon(icon, Modifier.size(size * 0.45f), if (enabled) tint else tint.copy(alpha = 0.35f), description)
@@ -190,9 +227,10 @@ fun BigButton(
     val shape = RoundedCornerShape(14.dp)
     val bg = when (style) { ButtonStyle.Orange -> TvMateColors.Orange; ButtonStyle.Ink -> TvMateColors.Ink; ButtonStyle.Outline -> Color.Transparent }
     val fg = if (style == ButtonStyle.Outline) TvMateColors.Ink else Color.White
+    val source = remember { MutableInteractionSource() }
     Row(
-        modifier.fillMaxWidth().then(if (style == ButtonStyle.Outline) Modifier.border(1.5.dp, TvMateColors.Ink, shape) else Modifier.shadow(2.dp, shape))
-            .background(bg, shape).focusRing(shape).clip(shape).clickable(enabled = enabled, onClick = onClick)
+        modifier.fillMaxWidth().bounce(source, focusScale = 1.04f, pressScale = 0.97f).then(if (style == ButtonStyle.Outline) Modifier.border(1.5.dp, TvMateColors.Ink, shape) else Modifier.shadow(2.dp, shape))
+            .background(bg, shape).focusRing(shape).clip(shape).clickable(source, LocalIndication.current, enabled = enabled, onClick = onClick)
             .padding(14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -205,9 +243,11 @@ fun BigButton(
 @Composable
 fun Chip(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null, selected: Boolean = false, onClick: () -> Unit = {}) {
     val shape = CircleShape
+    val source = remember { MutableInteractionSource() }
+    val background by animateColorAsState(if (selected) TvMateColors.Ink else TvMateColors.Panel, label = "chip")
     Row(
-        modifier.raised(shape, if (selected) TvMateColors.Ink else TvMateColors.Panel).focusRing(shape).clip(shape)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier.bounce(source).raised(shape, background).focusRing(shape).clip(shape)
+            .clickable(source, LocalIndication.current, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -218,14 +258,21 @@ fun Chip(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = 
 
 @Composable
 fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().sunken().padding(4.dp)) {
-        options.forEachIndexed { i, label ->
-            val on = i == selected
-            Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (on) TvMateColors.Ink else Color.Transparent)
-                    .clickable { onSelect(i) }.padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) Color.White else TvMateColors.Mute) }
+    val position by animateFloatAsState(selected.toFloat(), spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), label = "segment")
+    Box(modifier.fillMaxWidth().sunken().padding(4.dp).height(38.dp)) {
+        Box(
+            Modifier.fillMaxWidth(1f / options.size).fillMaxHeight()
+                .graphicsLayer { translationX = position * size.width }
+                .background(TvMateColors.Ink, RoundedCornerShape(10.dp)),
+        )
+        Row(Modifier.fillMaxSize()) {
+            options.forEachIndexed { i, label ->
+                val color by animateColorAsState(if (i == selected) Color.White else TvMateColors.Mute, label = "segmentText")
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).clickable { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) { Text(label, style = MaterialTheme.typography.labelLarge, color = color) }
+            }
         }
     }
 }
@@ -253,11 +300,14 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
 @Composable
 fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val shape = CircleShape
+    val track by animateColorAsState(if (checked) TvMateColors.Orange else Color(0xFF9B978E), label = "track")
+    val thumb = animateFloatAsState(if (checked) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow), label = "thumb")
+    val source = remember { MutableInteractionSource() }
     Box(
-        modifier.width(46.dp).height(26.dp).background(if (checked) TvMateColors.Orange else Color(0xFF9B978E), shape)
-            .focusRing(shape).clip(shape).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onChange(!checked) },
+        modifier.width(46.dp).height(26.dp).bounce(source).background(track, shape)
+            .focusRing(shape).clip(shape).clickable(interactionSource = source, indication = null) { onChange(!checked) },
     ) {
-        Box(Modifier.padding(3.dp).size(20.dp).align(if (checked) Alignment.CenterEnd else Alignment.CenterStart).background(Color.White, CircleShape))
+        Box(Modifier.padding(3.dp).graphicsLayer { translationX = thumb.value * 20.dp.toPx() }.size(20.dp).background(Color.White, CircleShape))
     }
 }
 
@@ -274,11 +324,15 @@ fun ChannelLogo(name: String, logoUrl: String?, modifier: Modifier = Modifier, s
         val fallback: @Composable () -> Unit = {
             Text(initials, style = MaterialTheme.typography.headlineMedium.copy(fontSize = (size.value * 0.36f).sp), color = Color.White, maxLines = 1)
         }
-        if (logoUrl.isNullOrBlank()) fallback() else {
-            SubcomposeAsyncImage(
+        // AsyncImage, not SubcomposeAsyncImage: subcomposing every row makes long lists stutter.
+        var loaded by remember(logoUrl) { mutableStateOf(false) }
+        if (!loaded) fallback()
+        if (!logoUrl.isNullOrBlank()) {
+            AsyncImage(
                 model = logoUrl, contentDescription = null, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxHeight().fillMaxWidth().background(Color.White).padding(3.dp),
-                loading = { fallback() }, error = { fallback() },
+                onSuccess = { loaded = true },
+                modifier = Modifier.fillMaxHeight().fillMaxWidth()
+                    .then(if (loaded) Modifier.background(Color.White) else Modifier).padding(3.dp),
             )
         }
     }
@@ -298,8 +352,11 @@ fun MediaRow(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val source = remember { MutableInteractionSource() }
     Row(
-        modifier.fillMaxWidth().raised(shape).focusRing(shape).clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier.fillMaxWidth().bounce(source, focusScale = 1.02f, pressScale = 0.97f).raised(shape).focusRing(shape).clip(shape)
+            .combinedClickable(source, LocalIndication.current, onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -307,7 +364,7 @@ fun MediaRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TvMateColors.Mute, maxLines = 1)
+                if (!subtitle.isNullOrBlank()) Text(subtitle, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = TvMateColors.Mute, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 tags()
             }
         }
@@ -321,6 +378,43 @@ fun PlayDot(modifier: Modifier = Modifier, dim: Boolean = false, size: Dp = 38.d
         modifier.size(size).background(if (dim) TvMateColors.Face else TvMateColors.Orange, CircleShape),
         contentAlignment = Alignment.Center,
     ) { LIcon(Ic.Play, Modifier.size(size * 0.42f), if (dim) TvMateColors.Mute else Color.White) }
+}
+
+/** A channel folder tile, used by both apps. */
+@Composable
+fun FolderCard(name: String, caption: String, count: Int?, @DrawableRes icon: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    val source = remember { MutableInteractionSource() }
+    Column(
+        modifier.fillMaxWidth().bounce(source, focusScale = 1.05f, pressScale = 0.95f).raised(shape).focusRing(shape).clip(shape)
+            .clickable(source, LocalIndication.current, onClick = onClick).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Box(Modifier.size(40.dp).background(Brush.linearGradient(listOf(TvMateColors.Orange, TvMateColors.OrangeDark)), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                LIcon(icon, Modifier.size(21.dp), Color.White)
+            }
+            Text(count?.toString().orEmpty(), style = MaterialTheme.typography.headlineMedium, color = TvMateColors.Ink2)
+        }
+        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(caption, style = MaterialTheme.typography.labelSmall, color = TvMateColors.Mute, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+fun folderIcon(folderId: String): Int = when {
+    folderId.endsWith("sports") -> Ic.Trophy
+    folderId.endsWith("movies") -> Ic.Film
+    folderId == "english_series" -> Ic.Series
+    folderId == "english_entertainment" -> Ic.Entertainment
+    folderId == "kids" -> Ic.Kids
+    else -> Ic.TvMinimal
+}
+
+/** Chip text for a multi-choice filter: "Country", the one name, or "3 countries". */
+fun filterLabel(selected: Set<String>, title: String, plural: String, nameOf: (String) -> String?): String = when (selected.size) {
+    0 -> title
+    1 -> nameOf(selected.first()) ?: title
+    else -> "${selected.size} $plural"
 }
 
 @Composable
@@ -349,11 +443,16 @@ fun Equalizer(modifier: Modifier = Modifier, bars: Int = 9, height: Dp = 34.dp, 
     val t = rememberInfiniteTransition(label = "eq")
     Row(modifier.height(height), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
         repeat(bars) { i ->
-            val h by t.animateFloat(
+            val h = t.animateFloat(
                 initialValue = 0.3f, targetValue = 1f,
                 animationSpec = infiniteRepeatable(tween(500 + (i * 97) % 500), RepeatMode.Reverse), label = "bar$i",
             )
-            Box(Modifier.width(6.dp).fillMaxHeight(h).background(color, RoundedCornerShape(2.dp)))
+            // The animated value is read while drawing, so the bars move without recomposing every frame.
+            Box(
+                Modifier.width(6.dp).fillMaxHeight()
+                    .graphicsLayer { scaleY = h.value; transformOrigin = TransformOrigin(0.5f, 1f) }
+                    .background(color, RoundedCornerShape(2.dp)),
+            )
         }
     }
 }

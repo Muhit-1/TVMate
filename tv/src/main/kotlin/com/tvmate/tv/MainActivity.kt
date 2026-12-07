@@ -17,6 +17,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         host = (application as TvApp).host
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        LinkService.start(this)
+        host.refreshCatalog()
         // Keys sent from the phone remote are replayed here so the TV UI reacts like a real remote.
         host.keyInjector = { code ->
             runOnUiThread {
@@ -32,6 +34,16 @@ class MainActivity : ComponentActivity() {
                 TvRoot(host)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        host.onScreen.value = true
+    }
+
+    override fun onStop() {
+        host.onScreen.value = false
+        super.onStop()
     }
 
     override fun onDestroy() {

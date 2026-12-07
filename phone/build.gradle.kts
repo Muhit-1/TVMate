@@ -19,6 +19,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    buildTypes {
+        // Much smoother than debug. Signed with the debug key for personal installs only;
+        // use a real release key before publishing.
+        release {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+    lint { checkReleaseBuilds = false }
 }
 
 dependencies {

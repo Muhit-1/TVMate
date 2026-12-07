@@ -148,7 +148,12 @@ class TvLink(
                 throw PairException("Couldn’t reach the TV. Make sure it’s on, running TVMate, and on the same Wi-Fi.")
             }
             PairedTv(result.tvName, tv.host, tv.port, result.token)
-        }.onSuccess { settings.savePairedTv(it) }
+        }.onSuccess {
+            // The system remote belongs to one TV: a different TV needs its own.
+            val previous = paired.value
+            if (previous != null && previous.name != it.name) settings.setAtvPaired(false)
+            settings.savePairedTv(it)
+        }
     }
 
     suspend fun forget() {

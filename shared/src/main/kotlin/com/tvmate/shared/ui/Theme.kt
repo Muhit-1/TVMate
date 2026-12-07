@@ -50,7 +50,7 @@ object TvMateFonts {
         },
     )
 
-    /** Data: IPs, bitrates, countries. */
+    /** Pairing codes. */
     val Mono = FontFamily(
         Font(R.font.plex_mono_regular, FontWeight.Normal),
         Font(R.font.plex_mono_medium, FontWeight.Medium),
@@ -65,8 +65,8 @@ private val TvMateTypography = Typography(
     bodyLarge = TextStyle(fontFamily = TvMateFonts.Ui, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 21.sp),
     bodyMedium = TextStyle(fontFamily = TvMateFonts.Ui, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
     labelLarge = TextStyle(fontFamily = TvMateFonts.Ui, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-    labelMedium = TextStyle(fontFamily = TvMateFonts.Mono, fontWeight = FontWeight.Medium, fontSize = 12.sp),
-    labelSmall = TextStyle(fontFamily = TvMateFonts.Mono, fontWeight = FontWeight.Normal, fontSize = 11.sp),
+    labelMedium = TextStyle(fontFamily = TvMateFonts.Ui, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontFamily = TvMateFonts.Ui, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
 )
 
 private val TvMateScheme = lightColorScheme(

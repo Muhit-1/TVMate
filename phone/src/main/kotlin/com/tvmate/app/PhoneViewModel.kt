@@ -11,6 +11,9 @@ import com.tvmate.app.atv.AtvRemote
 import com.tvmate.app.atv.AtvWrongCode
 import com.tvmate.app.atv.AtvState
 import com.tvmate.shared.TvMateGraph
+import com.tvmate.shared.data.ChannelFolder
+import com.tvmate.shared.data.ChannelFolders
+import com.tvmate.shared.data.ChannelSelection
 import com.tvmate.shared.data.ChannelFilters
 import com.tvmate.shared.data.ChannelQuery
 import com.tvmate.shared.data.MediaRef
@@ -25,14 +28,16 @@ import com.tvmate.shared.link.TvStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -47,7 +52,15 @@ sealed interface AtvPairUi {
     data class Error(val message: String) : AtvPairUi
 }
 
-data class Picker(val title: String, val items: List<Pair<String, String>>, val selected: String, val onPick: (String) -> Unit)
+/** A choose-from-a-list sheet. With [multi] any number can be ticked; otherwise one (or "Any"). */
+data class Picker(
+    val title: String,
+    val items: List<Pair<String, String>>,
+    val selected: Set<String>,
+    val multi: Boolean = false,
+    val pinned: List<String> = emptyList(),
+    val onPick: (Set<String>) -> Unit,
+)
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class PhoneViewModel(app: Application) : AndroidViewModel(app) {
@@ -81,18 +94,39 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- live TV browsing ----
     val tvQuery = MutableStateFlow("")
-    val tvCountry = MutableStateFlow("")
-    val tvCategory = MutableStateFlow("")
-    val tvLanguage = MutableStateFlow("")
+    /** true: "All channels" with filters; false: the folder grid. */
+    val tvShowAll = MutableStateFlow(false)
+    val tvFolder = MutableStateFlow<ChannelFolder?>(null)
+    val selection: StateFlow<ChannelSelection> = graph.settings.selection.stateIn(viewModelScope, SharingStarted.Eagerly, ChannelSelection())
 
-    private val tvQueryState = combine(tvQuery.debounce(200), tvCountry, tvCategory, tvLanguage, filters) { q, c, cat, lang, f ->
-        ChannelQuery(text = q, country = c, category = cat, language = lang, filters = f)
-    }
-    val channels: StateFlow<List<ChannelEntity>> = tvQueryState.flatMapLatest { graph.catalog.channels(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val tvListShown = combine(tvShowAll, tvFolder) { all, folder -> all to folder }
+    private val tvQueryState = combine(
+        tvQuery.debounce { if (it.isEmpty()) 0L else 250L }, tvListShown, selection, filters,
+    ) { q, (all, folder), sel, f ->
+        // Nothing to query while only the folder grid is on screen.
+        if (!all && folder == null) null else ChannelQuery(text = q, selection = sel, folder = folder, filters = f)
+    }.distinctUntilChanged()
+
+    /** null while loading. */
+    val channels: StateFlow<List<ChannelEntity>?> = tvQueryState
+        .flatMapLatest<ChannelQuery?, List<ChannelEntity>?> { q -> if (q == null) flowOf(null) else graph.catalog.channels(q) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val folderCounts: StateFlow<Map<String, Int>> = filters
+        .flatMapLatest { f ->
+            combine(ChannelFolders.all.map { folder -> graph.catalog.count(ChannelQuery(folder = folder, filters = f)).map { folder.id to it } }) { it.toMap() }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     val countries = graph.catalog.countries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val categories = graph.catalog.categories().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val languages = graph.catalog.languages().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun openFolder(folder: ChannelFolder?) { tvQuery.value = ""; tvFolder.value = folder }
+    fun setCountries(v: Set<String>) { viewModelScope.launch { graph.settings.setCountries(v) } }
+    fun setCategories(v: Set<String>) { viewModelScope.launch { graph.settings.setCategories(v) } }
+    fun setLanguages(v: Set<String>) { viewModelScope.launch { graph.settings.setLanguages(v) } }
+    fun clearSelection() { viewModelScope.launch { graph.settings.clearSelection() } }
 
     // ---- radio browsing ----
     val radioQuery = MutableStateFlow("")
@@ -101,7 +135,8 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
     val stations = MutableStateFlow<List<StationDto>>(emptyList())
     val radioLoading = MutableStateFlow(false)
     val radioError = MutableStateFlow<String?>(null)
-    val radioTags = MutableStateFlow<List<String>>(emptyList())
+    /** A short fixed list: the server's most used tags are mostly noise ("usa", "united states"). */
+    val radioGenres = listOf("pop", "news", "talk", "sports", "rock", "classical", "folk", "oldies", "bollywood")
 
     // ---- saved ----
     val favorites = graph.user.favorites().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -118,11 +153,9 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             combine(radioQuery.debounce(350), radioTag, radioCountry) { q, t, c -> Triple(q, t, c) }.collect { (q, t, c) -> loadStations(q, t, c) }
         }
-        viewModelScope.launch { runCatching { graph.radio.tags() }.onSuccess { l -> radioTags.value = l.map { it.name }.filter { it.isNotBlank() }.take(14) } }
-        // First run: if no TV is paired yet, start on the Find TV screen.
+        // First run only: wait for the saved TV to be read from disk before deciding there is none.
         viewModelScope.launch {
-            delay(600)
-            if (link.paired.value == null) showFindTv.value = true
+            if (graph.settings.pairedTv.first() == null) showFindTv.value = true
         }
     }
 
@@ -154,7 +187,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val list = runCatching { graph.radio.countries() }.getOrDefault(emptyList())
                 .filter { it.iso_3166_1.isNotBlank() }.map { it.iso_3166_1 to "${it.name} (${it.stationcount})" }
-            picker.value = Picker("Country", list, radioCountry.value) { radioCountry.value = it; picker.value = null }
+            picker.value = Picker("Country", list, setOfNotNull(radioCountry.value.ifEmpty { null })) { radioCountry.value = it.firstOrNull().orEmpty() }
         }
     }
 
@@ -171,7 +204,7 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun StreamEntity.spec() = StreamSpec(url, referrer, userAgent, quality)
 
-    fun playChannel(c: ChannelEntity, from: List<ChannelEntity> = channels.value, streamFirst: Int = 0) {
+    fun playChannel(c: ChannelEntity, from: List<ChannelEntity> = channels.value.orEmpty(), streamFirst: Int = 0) {
         if (!requireTv()) return
         val ref = MediaRef(MediaRef.Kind.TV, c.id, c.name, c.country, c.logoUrl)
         queue = from.map { MediaRef(MediaRef.Kind.TV, it.id, it.name, it.country, it.logoUrl) }
@@ -206,7 +239,12 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 Command.PlayRadio(ref.id, ref.name, ref.subtitle, ref.logoUrl, StreamSpec(ref.streamUrl.orEmpty()))
             }
-            if (link.send(cmd)) graph.user.markPlayed(ref) else toast.value = "Couldn’t reach the TV."
+            if (!link.send(cmd)) { toast.value = "Couldn’t reach the TV."; return@launch }
+            graph.user.markPlayed(ref)
+            // The TV app may be running in the background: bring it forward.
+            if (tvState.value?.onScreen == false && !atv.openLink("tvmate://open") && ref.kind == MediaRef.Kind.TV) {
+                toast.value = "Open TVMate on the TV to see the picture."
+            }
         }
     }
 
@@ -232,17 +270,39 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
     fun stopTv() { link.send(Command.Stop); nowPlayingOpen.value = false }
     fun volumeSet(percent: Int) { link.send(Command.VolumeSet(percent)) }
 
+    private fun noTv() {
+        toast.value = if (link.paired.value == null) "Pair a TV first." else "Can’t reach the TV. Check that it’s on."
+    }
+
     /** Uses the system remote when it's connected, otherwise falls back to the TVMate TV app. */
-    fun volumeStep(delta: Int) { if (!atv.sendKey(if (delta > 0) AtvKey.VOLUME_UP else AtvKey.VOLUME_DOWN)) link.send(Command.VolumeStep(delta)) }
-    fun mute() { if (!atv.sendKey(AtvKey.VOLUME_MUTE)) link.send(Command.MuteToggle) }
-    fun key(code: Int) { if (!atv.sendKey(code)) link.send(Command.Key(code)) }
-    /** Keys only the system remote can send (Power, Home). */
-    fun systemKey(code: Int) { if (!atv.sendKey(code)) toast.value = "Pair the full remote first." }
+    fun volumeStep(delta: Int) {
+        if (atv.sendKey(if (delta > 0) AtvKey.VOLUME_UP else AtvKey.VOLUME_DOWN)) return
+        if (!link.send(Command.VolumeStep(delta))) noTv()
+    }
+
+    fun mute() {
+        if (atv.sendKey(AtvKey.VOLUME_MUTE)) return
+        if (!link.send(Command.MuteToggle)) noTv()
+    }
+
+    fun key(code: Int) {
+        if (atv.sendKey(code)) return
+        if (!link.send(Command.Key(code))) noTv()
+    }
+
+    /** Keys only the system remote can send (Power, Home, Input, Channel, Media). */
+    fun systemKey(code: Int) {
+        if (atv.sendKey(code)) return
+        when {
+            link.paired.value == null -> { toast.value = "Pair a TV first."; showFindTv.value = true }
+            !atvPaired.value -> startAtvPairing()
+            else -> toast.value = "Still reaching the TV. Try again in a moment."
+        }
+    }
 
     // ---------------------------------------------------------------- system remote pairing
 
-    fun startAtvPairing() {
-        val host = link.paired.value?.host
+    fun startAtvPairing(host: String? = link.paired.value?.host) {
         if (host == null) { toast.value = "Pair a TV first."; return }
         atvSession?.close()
         atvPairUi.value = AtvPairUi.Starting
@@ -324,7 +384,11 @@ class PhoneViewModel(app: Application) : AndroidViewModel(app) {
             pairing.value = true
             pairError.value = null
             link.pair(tv, code)
-                .onSuccess { pairingTarget.value = null; showFindTv.value = false; tab.value = Tab.Remote; toast.value = "Paired with ${it.name}." }
+                .onSuccess {
+                    pairingTarget.value = null; showFindTv.value = false; tab.value = Tab.Remote; toast.value = "Paired with ${it.name}."
+                    // Second and last setup step: the code for Power and the other system buttons.
+                    if (!graph.settings.atvPaired.first()) startAtvPairing(it.host)
+                }
                 .onFailure { pairError.value = it.message ?: "Couldn’t pair." }
             pairing.value = false
         }

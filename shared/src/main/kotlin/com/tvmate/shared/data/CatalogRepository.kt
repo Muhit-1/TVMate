@@ -2,6 +2,7 @@ package com.tvmate.shared.data
 
 import androidx.room.withTransaction
 import com.tvmate.shared.data.db.CategoryEntity
+import com.tvmate.shared.data.db.ChannelSql
 import com.tvmate.shared.data.db.ChannelEntity
 import com.tvmate.shared.data.db.CountryEntity
 import com.tvmate.shared.data.db.HiddenChannelEntity
@@ -17,6 +18,8 @@ import com.tvmate.shared.data.net.StreamDto
 import com.tvmate.shared.data.net.TvMateJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.decodeFromStream
@@ -28,14 +31,16 @@ sealed interface RefreshResult {
     data class Failed(val message: String) : RefreshResult
 }
 
+/** When [folder] is set it decides what is listed and [selection] is ignored. */
 data class ChannelQuery(
     val text: String = "",
-    val country: String = "",
-    val category: String = "",
-    val language: String = "",
+    val selection: ChannelSelection = ChannelSelection(),
+    val folder: ChannelFolder? = null,
     val filters: ChannelFilters = ChannelFilters(),
-    val limit: Int = 300,
+    val limit: Int = CHANNEL_LIST_LIMIT,
 )
+
+const val CHANNEL_LIST_LIMIT = 500
 
 /** iptv-org catalog: download, clean up, cache in Room, and query. */
 class CatalogRepository(
@@ -45,21 +50,17 @@ class CatalogRepository(
 ) {
     private val dao = db.catalog()
 
-    fun channels(q: ChannelQuery): Flow<List<ChannelEntity>> = dao.channels(
-        query = q.text.trim(),
-        country = q.country,
-        category = q.category,
-        language = q.language,
-        showGeo = q.filters.showGeoBlocked,
-        showNot247 = q.filters.showNot247,
-        showNsfw = q.filters.showNsfw,
-        limit = q.limit,
-    )
+    fun channels(q: ChannelQuery): Flow<List<ChannelEntity>> = dao.channels(ChannelSql.list(q))
+    fun count(q: ChannelQuery): Flow<Int> = dao.count(ChannelSql.count(q))
 
     fun channelCount() = dao.channelCount()
     fun countries() = dao.countries()
     fun categories() = dao.categories()
-    fun languages() = dao.languages()
+    /** Only languages that some cached channel speaks (the full ISO list has thousands). */
+    fun languages(): Flow<List<LanguageEntity>> = combine(dao.languages(), dao.channelLanguageLists()) { languages, lists ->
+        val used = lists.flatMapTo(HashSet()) { it.split(",") }
+        languages.filter { it.code in used }
+    }.flowOn(Dispatchers.Default)
     fun hiddenCount() = dao.hiddenCount()
 
     suspend fun channel(id: String) = dao.channel(id)
@@ -100,7 +101,9 @@ class CatalogRepository(
             (list.firstOrNull { it.isMain } ?: list.first()).languages.joinToString(",")
         }
         val logoByChannel: Map<String, String> = logos.groupBy { it.channel }.mapValues { (_, list) ->
-            list.maxBy { it.width }.url
+            // Smallest logo that still looks sharp: huge files make the lists stutter. SVG is not decoded.
+            val usable = list.filterNot { it.url.substringBefore('?').endsWith(".svg", ignoreCase = true) }.ifEmpty { list }
+            (usable.filter { it.width >= 160 }.minByOrNull { it.width } ?: usable.maxBy { it.width }).url
         }
 
         val streamsByChannel: Map<String, List<StreamEntity>> = streamDtos

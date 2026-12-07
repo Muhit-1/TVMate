@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import android.media.AudioManager
 import android.os.Build
 import com.tvmate.shared.TvMateGraph
+import com.tvmate.shared.data.ChannelFolder
 import com.tvmate.shared.data.MediaRef
 import com.tvmate.shared.data.db.ChannelEntity
 import com.tvmate.shared.data.net.StationDto
@@ -33,6 +34,14 @@ import java.security.SecureRandom
 
 enum class TvScreen { Home, Player }
 
+/** A switch the user must confirm before it turns on. */
+enum class TvConfirm(val title: String, val body: String, val yes: String) {
+    Adult("Show adult channels?", "These channels carry content meant for adults only and are not suitable for children. Turn this on only if you are 18 or older and nobody underage uses this TV.", "I am 18+, turn on"),
+    Geo("Show geo-blocked channels?", "Most of these will not play in your country. The lists get longer and many channels will fail to start.", "Turn on"),
+}
+
+enum class TvFilter(val title: String) { Language("Language"), Country("Country"), Category("Category") }
+
 data class NowPlaying(
     val kind: MediaRef.Kind,
     val id: String,
@@ -54,6 +63,14 @@ class TvHost(private val app: Application) {
     val tvName: String = android.provider.Settings.Global.getString(app.contentResolver, "device_name") ?: Build.MODEL
 
     val screen = MutableStateFlow(TvScreen.Home)
+
+    // Where the user is on Home. Kept here so leaving the player returns to the same folder.
+    val homeTab = MutableStateFlow(HomeTab.TV)
+    val showAllChannels = MutableStateFlow(false)
+    val folder = MutableStateFlow<ChannelFolder?>(null)
+    /** The filter list that is open, if any. */
+    val picking = MutableStateFlow<TvFilter?>(null)
+    val confirming = MutableStateFlow<TvConfirm?>(null)
     val nowPlaying = MutableStateFlow<NowPlaying?>(null)
     val pairingCode = MutableStateFlow(newCode())
     /** true once the user chose to skip the first-run pairing screen */
@@ -66,7 +83,10 @@ class TvHost(private val app: Application) {
 
     private val volumeTick = MutableStateFlow(0)
 
-    val state: StateFlow<TvState> = combine(player.state, player.playWhenReady, nowPlaying, volumeTick) { p, ready, now, _ ->
+    /** Whether the app is visible, so the phone knows if it has to bring it forward. */
+    val onScreen = MutableStateFlow(false)
+
+    val state: StateFlow<TvState> = combine(player.state, player.playWhenReady, nowPlaying, volumeTick, onScreen) { p, ready, now, _, visible ->
         val (status, index, total, message) = when (p) {
             PlaybackState.Idle -> Quad(TvStatus.IDLE, 0, 0, null)
             is PlaybackState.Buffering -> Quad(TvStatus.BUFFERING, p.index, p.total, null)
@@ -88,6 +108,7 @@ class TvHost(private val app: Application) {
             volumePercent = audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max,
             muted = audio.isStreamMute(AudioManager.STREAM_MUSIC),
             message = message,
+            onScreen = visible,
         )
     }.stateIn(scope, SharingStarted.Eagerly, TvState(tvName))
 
@@ -96,8 +117,12 @@ class TvHost(private val app: Application) {
     private val server = LinkServer(this, graph.settings)
     private val nsd = NsdRegistrar(app)
 
-    fun start() {
+    /** Called when the app is opened, not at boot: the download is too heavy to do in the background. */
+    fun refreshCatalog() {
         scope.launch { graph.catalog.refreshIfStale() }
+    }
+
+    fun start() {
         val port = server.start()
         if (port != null) nsd.register(tvName, port)
     }
